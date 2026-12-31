@@ -159,6 +159,24 @@ def _write_summary(summary_path, safe_res, check_only):
         f.write("\n".join(lines))
 
 
+def _is_daily_claim(safe_res):
+    """判断这一轮是否"就是当天那次签到领取"，用于成功提醒只发一次。
+
+    - CLAIMED：本轮确实新领到了当日签到积分 —— 唯一应当播报成功的情形；
+    - ALREADY 且战报前缀为"服务端已处理同一笔领取 / 服务端判定已领取"：
+      本轮发起过领取、服务端判定已由同一笔（或另一客户端）处理，属于当天首次确认，
+      也播报一次（用于覆盖 DEFERRED 后一轮才确认的边界情况）；
+    - ALREADY（今日已签过，无上述前缀）：当天早已签过，是后续轮询 —— 不再打扰。
+    """
+    res = str(safe_res.get("result") or "").upper()
+    if res == "CLAIMED":
+        return True
+    if res == "ALREADY":
+        report = safe_res.get("report") or ""
+        return ("服务端已处理同一笔领取" in report) or ("服务端判定已领取" in report)
+    return False
+
+
 def _send_notification(safe_res, check_only):
     if check_only:
         return
@@ -173,8 +191,13 @@ def _send_notification(safe_res, check_only):
         body = f"### ⚠️ WorkBuddy 云端自动领积分异常\n\n{report}\n"
         wb_ci._dispatch_channels(cfg, title, body)
     elif cfg.get("success_notify"):
-        title = "✅ WorkBuddy 签到与小熊旅行已执行"
-        body = f"### ✅ WorkBuddy 云端满血战报\n\n{report}\n"
+        # 成功提醒每天只发一次：仅当天那轮实际（或首次确认）签到领取时播报，
+        # 其余轮次（ALREADY / 纯收礼）静默跳过，避免一天收到 5 条重复提醒。
+        if not _is_daily_claim(safe_res):
+            print("[notify] 跳过成功提醒：本轮非当日首次签到领取（result=%s）" % (safe_res.get("result") or "?"), flush=True)
+            return
+        title = "✅ WorkBuddy 今日签到成功"
+        body = f"### ✅ WorkBuddy 云端满血战报（每日签到）\n\n{report}\n"
         wb_ci._dispatch_channels(cfg, title, body)
 
 
